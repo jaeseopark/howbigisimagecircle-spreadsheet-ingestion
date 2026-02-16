@@ -1,12 +1,32 @@
 import { Lens } from "./types";
 import { JSDOM } from 'jsdom';
 import { breakdownLensString } from "./utils";
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import { createHash } from 'crypto';
 
 const CACHE_DIR = "./data";
-
 const cachedFilenames = new Set<string>();
 
-// TODO populate cachedFilenames with existing files in CACHE_DIR to avoid re-processing the same HTML multiple times during development.
+// Populate cachedFilenames with existing files in CACHE_DIR
+async function populateCache() {
+  try {
+    const files = await fs.readdir(CACHE_DIR);
+    for (const file of files) {
+      if (file.endsWith('.json')) {
+        cachedFilenames.add(file.replace(/\.json$/, ''));
+      }
+    }
+  } catch (e) {
+    // Directory may not exist yet
+    await fs.mkdir(CACHE_DIR, { recursive: true });
+  }
+}
+
+// Utility: sha256 hash for cache key
+function sha256(str: string): string {
+  return createHash('sha256').update(str).digest('hex');
+}
 
 type Row = {
   cells: { [column: string]: { value?: string; backgroundHex?: string } };
@@ -73,27 +93,53 @@ const htmlToRows = (html: string): Row[] => {
  * 
  * if the row cannot be processed "LATER" is returned.
  */
-const rowToPartialLens = (row: Row, index: number): Partial<Lens | "LATER"> => {
+
+const rowToPartialLens = async (row: Row, index: number): Promise<Partial<Lens> | "LATER"> => {
   const name = row.cells['B']?.value || '';
-  const hashedName = sha265(name);
+  const hashedName = sha256(name);
 
   if (cachedFilenames.has(hashedName)) {
     console.log(`Skipping row ${index} with name "${name}" as it has been processed before.`);
-    return fs.readFile(`${CACHE_DIR}/${hashedName}.json`, 'utf8').then(data => JSON.parse(data) as Partial<Lens>);
+    const data = await fs.readFile(path.join(CACHE_DIR, `${hashedName}.json`), 'utf8');
+    return JSON.parse(data) as Partial<Lens>;
   }
 
   const parsed = await breakdownLensString(name);
-  // todo save to CACHE_DIR with filename `${hashedName}.json` for caching
+  // Save to CACHE_DIR for caching
+  await fs.writeFile(path.join(CACHE_DIR, `${hashedName}.json`), JSON.stringify(parsed, null, 2), 'utf8');
 
+  // Image circle parsing logic (E, F, G columns)
+  const colMap: Record<string, number> = { E: 55.0, F: 34.79, G: 46.67 };
+  const greenHex = '#92d050';
+  const found: { col: string; value: number }[] = [];
+  for (const col of ['E', 'F', 'G']) {
+    const cell = row.cells[col];
+    if (!cell) continue;
+    const hex = (cell.backgroundHex || '').toLowerCase();
+    if (hex === greenHex) {
+      found.push({ col, value: colMap[col] });
+    }
+  }
+  if (found.length === 0) return "LATER";
+
+  // Use the largest image circle found
+  const imageCircle = Math.max(...found.map(f => f.value));
+
+  // Convert maxAperture and secondMaxAperture to the correct type if they exist
+  const { maxAperture, secondMaxAperture, focalLength, ...restParsed } = parsed;
   return {
-    name: parsed.name,
-    manufacturer: parsed.manufacturer,
-    focalLength: parsed.focalLength,
-    maxFocalLength: parsed.maxFocalLength,
-    maxAperture: parsed.maxAperture,
+    ...restParsed,
+    focalLength,
+    imageCircleByFocalLength: {
+      [focalLength]: { diameter: imageCircle, feather: 0 }
+    },
+    ...(typeof maxAperture === "number"
+      ? { maxAperture: { [focalLength]: maxAperture } }
+      : {}),
+    ...(typeof secondMaxAperture === "number"
+      ? { secondMaxAperture: { [focalLength]: secondMaxAperture } }
+      : {})
   };
-
-  // TODO implement image circle parsing logic based on cell background color and other heuristics.
 };
 
 const partialLensToLens = (partial: Partial<Lens>): Lens => {
@@ -102,24 +148,22 @@ const partialLensToLens = (partial: Partial<Lens>): Lens => {
 };
 
 
-export const parseHtml = (html: string): {
+export const parseHtml = async (html: string): Promise<{
   lenses: Lens[];
   unprocessed: Row[];
-} => {
+}> => {
+  await populateCache();
   const rows = htmlToRows(html);
-  const { partials, unprocessed } = rows.reduce<{
-    partials: Partial<Lens>[];
-    unprocessed: Row[];
-  }>((acc, curr, index) => {
-    const partial = rowToPartialLens(curr, index);
+  const partials: Partial<Lens>[] = [];
+  const unprocessed: Row[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const partial = await rowToPartialLens(rows[i], i);
     if (partial === "LATER") {
-      acc.unprocessed.push(curr);
+      unprocessed.push(rows[i]);
     } else {
-      acc.partials.push(partial);
+      partials.push(partial);
     }
-    return acc;
-  }, { partials: [], unprocessed: [] });
-
+  }
   const lenses = partials.map(partialLensToLens);
   return { lenses, unprocessed };
 };
