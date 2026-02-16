@@ -1,5 +1,12 @@
 import { Lens } from "./types";
 import { JSDOM } from 'jsdom';
+import { breakdownLensString } from "./utils";
+
+const CACHE_DIR = "./data";
+
+const cachedFilenames = new Set<string>();
+
+// TODO populate cachedFilenames with existing files in CACHE_DIR to avoid re-processing the same HTML multiple times during development.
 
 type Row = {
   cells: { [column: string]: { value?: string; backgroundHex?: string } };
@@ -66,28 +73,27 @@ const htmlToRows = (html: string): Row[] => {
  * 
  * if the row cannot be processed "LATER" is returned.
  */
-const rowToPartialLens = (row: Row): Partial<Lens | "LATER"> => {
-  const nameAkaTitle = row.cells['B']?.value || '';
-  const minFocalLength = 0;
-  const isZoom = false; // TODO
+const rowToPartialLens = (row: Row, index: number): Partial<Lens | "LATER"> => {
+  const name = row.cells['B']?.value || '';
+  const hashedName = sha265(name);
 
-  const imageCircleByFocalLength = {
-    [minFocalLength]: { diameter: 0, feather: 0 } // placeholder until we implement color parsing logic
-  }
-  const maxAperture = {
-    [minFocalLength]: 1 // placeholder
+  if (cachedFilenames.has(hashedName)) {
+    console.log(`Skipping row ${index} with name "${name}" as it has been processed before.`);
+    return fs.readFile(`${CACHE_DIR}/${hashedName}.json`, 'utf8').then(data => JSON.parse(data) as Partial<Lens>);
   }
 
-  if (isZoom) {
-    // TODO do more stuff with img circle and aperture.
-  }
+  const parsed = await breakdownLensString(name);
+  // todo save to CACHE_DIR with filename `${hashedName}.json` for caching
 
   return {
-    title: nameAkaTitle,
-    imageCircleByFocalLength,
-    focalLength: minFocalLength,
-    maxAperture,
+    name: parsed.name,
+    manufacturer: parsed.manufacturer,
+    focalLength: parsed.focalLength,
+    maxFocalLength: parsed.maxFocalLength,
+    maxAperture: parsed.maxAperture,
   };
+
+  // TODO implement image circle parsing logic based on cell background color and other heuristics.
 };
 
 const partialLensToLens = (partial: Partial<Lens>): Lens => {
@@ -104,8 +110,8 @@ export const parseHtml = (html: string): {
   const { partials, unprocessed } = rows.reduce<{
     partials: Partial<Lens>[];
     unprocessed: Row[];
-  }>((acc, curr) => {
-    const partial = rowToPartialLens(curr);
+  }>((acc, curr, index) => {
+    const partial = rowToPartialLens(curr, index);
     if (partial === "LATER") {
       acc.unprocessed.push(curr);
     } else {
