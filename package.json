@@ -1,23 +1,23 @@
 {
-  "name": "howbigisimagecircle-more-lenses-parser",
+  "name": "howbigisimagecircle-spreadsheet-ingestion",
   "version": "0.1.0",
   "private": true,
-  "description": "Parser for 'Yes, FF lenses on GFX' — converts HTML table to normalized JSON",
+  "description": "Parser for HTML tables",
   "main": "dist/index.cjs.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "clean": "rm -rf dist",
     "build": "tsc -p tsconfig.json",
     "pretest": "npm run clean",
-    "test": "vitest --run",
-    "import": "vitest --run tests/parse-root-html.test.ts"
+    "import": "vitest --run src/import.test.ts"
   },
   "engines": {
     "node": "24.13.1"
   },
   "dependencies": {
+    "fuse.js": "^6.6.2",
     "jsdom": "^22.0.0",
-    "fuse.js": "^6.6.2"
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@types/jsdom": "^20.0.0",
